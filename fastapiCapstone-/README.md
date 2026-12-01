@@ -67,7 +67,17 @@ Each request emits one `request_completed` event with its method, route template
 
 Clients may supply one `X-Request-ID` containing 1–64 ASCII letters, digits, underscores, or hyphens. Missing, invalid, or repeated values are replaced with a generated UUID. The chosen value is bound to the request's logging context and returned in the response header. Context is cleared after the request.
 
-As a last-resort safety net, the JSON logging pipeline masks values of top-level fields named `password`, `token`, `api_key`, `authorization`, or `secret`, matched case-insensitively. It does not inspect nested structures or redact values embedded in messages or other field names. Developers must still avoid logging whole request bodies, personal data, and nested sensitive structures.
+For example, the following application events illustrate a successful status update (timestamps and duration are illustrative):
+
+```json
+{"event":"device_status_changed","level":"info","timestamp":"2026-12-01T07:18:31Z","request_id":"lab-trace-401","device_id":"ea335d8c533a143f18910ace1827deb9474c69696bbb457f5aae1a6793e617ce","previous_status":"online","status":"offline"}
+{"event":"offline_alert_created","level":"info","timestamp":"2026-12-01T07:18:31Z","request_id":"lab-trace-401","device_id":"ea335d8c533a143f18910ace1827deb9474c69696bbb457f5aae1a6793e617ce"}
+{"event":"request_completed","level":"info","timestamp":"2026-12-01T07:18:31Z","request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":26.2}
+```
+
+`request_id` correlates events from a request, while the `device_id` fingerprint identifies the device across requests. Clients should use a different request ID for each request: reusing one makes events from separate requests indistinguishable by ID alone. INFO records normal workflow and request completion, WARNING records handled duplicate or missing-device errors, and ERROR records unexpected failures.
+
+As a last-resort safety net, the JSON logging pipeline masks values of top-level fields named `password`, `token`, `api_key`, `authorization`, or `secret`, matched case-insensitively. It does not inspect nested structures or redact values embedded in messages or other field names. Developers must still avoid logging whole request bodies, personal data, and nested sensitive structures. Uvicorn's separate access logs are not covered by this processor and may include request URLs; avoid putting secrets in URLs and configure server logging appropriately.
 
 ## ASGI and WSGI
 
