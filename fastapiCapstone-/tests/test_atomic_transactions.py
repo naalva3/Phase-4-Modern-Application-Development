@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -11,12 +11,9 @@ from app.services.device_service import DeviceService
 
 
 @pytest.fixture
-def engine(tmp_path, monkeypatch):
-	engine = create_engine(f"sqlite:///{(tmp_path / 'atomic.db').as_posix()}")
-	database.Base.metadata.create_all(bind=engine)
-	monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
-	yield engine
-	engine.dispose()
+def engine(sqlite_engine, monkeypatch):
+	monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=sqlite_engine))
+	return sqlite_engine
 
 
 def register_device() -> None:

@@ -2,22 +2,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.db.database import Base
 from app.models import AlertResponse, DeviceCreate, DeviceResponse, StatusUpdate
 from app.repositories.contracts import DeviceRepository
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.services.device_service import DeviceAlreadyExistsError, DeviceService
-
-
-@pytest.fixture
-def engine(tmp_path):
-	engine = create_engine(f"sqlite:///{(tmp_path / 'repository.db').as_posix()}")
-	Base.metadata.create_all(engine)
-	yield engine
-	engine.dispose()
 
 
 def make_device(device_id: str = "router-01") -> DeviceResponse:
@@ -30,7 +21,8 @@ def make_device(device_id: str = "router-01") -> DeviceResponse:
 	)
 
 
-def test_repository_contract_and_rollback(engine):
+def test_repository_contract_and_rollback(sqlite_engine):
+	engine = sqlite_engine
 	with Session(engine) as session:
 		repository: DeviceRepository = SQLAlchemyDeviceRepository(session)
 		device = make_device()
@@ -61,7 +53,8 @@ def test_repository_contract_and_rollback(engine):
 		datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=5, minutes=30))),
 	],
 )
-def test_alerts_and_devices_persist_across_sessions(engine, timestamp):
+def test_alerts_and_devices_persist_across_sessions(sqlite_engine, timestamp):
+	engine = sqlite_engine
 	alert = AlertResponse(device_id="router-01", message="Offline", timestamp=timestamp)
 	with Session(engine) as session:
 		repository = SQLAlchemyDeviceRepository(session)
@@ -78,7 +71,8 @@ def test_alerts_and_devices_persist_across_sessions(engine, timestamp):
 		assert persisted_alert.timestamp.isoformat() == timestamp.isoformat()
 
 
-def test_service_status_transitions_and_transaction_rollback(engine):
+def test_service_status_transitions_and_transaction_rollback(sqlite_engine):
+	engine = sqlite_engine
 	with Session(engine) as session:
 		repository = SQLAlchemyDeviceRepository(session)
 		service = DeviceService(repository)
@@ -113,7 +107,8 @@ def test_service_status_transitions_and_transaction_rollback(engine):
 		assert len(repository.list_alerts()) == 1
 
 
-def test_reads_existing_sqlite_datetime_values(engine):
+def test_reads_existing_sqlite_datetime_values(sqlite_engine):
+	engine = sqlite_engine
 	with engine.begin() as connection:
 		connection.execute(
 			text(

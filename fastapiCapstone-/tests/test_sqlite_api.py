@@ -3,7 +3,6 @@ import json
 
 import pytest
 from fastapi import Depends
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import main
@@ -15,11 +14,7 @@ from app.services.device_service import DeviceService
 
 
 @pytest.fixture
-def api_database(tmp_path, monkeypatch):
-	engine = create_engine(
-		f"sqlite:///{(tmp_path / 'api.db').as_posix()}",
-		connect_args={"check_same_thread": False},
-	)
+def api_database(sqlite_engine, monkeypatch):
 	events = []
 
 	class TrackedSession(Session):
@@ -39,10 +34,9 @@ def api_database(tmp_path, monkeypatch):
 			events.append("close")
 			super().close()
 
-	monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine, class_=TrackedSession))
-	monkeypatch.setattr(main, "engine", engine)
-	yield events
-	engine.dispose()
+	monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=sqlite_engine, class_=TrackedSession))
+	monkeypatch.setattr(main, "engine", sqlite_engine)
+	return events
 
 
 async def request(method, path, body=None, events=None):
@@ -91,6 +85,8 @@ def test_sqlite_endpoints_and_persistence(api_database):
 			assert created == {**device, "status": "online"}
 			assert api_database == ["open", "commit", "close", "response:201"]
 			api_database.clear()
+			assert (await request("GET", "/devices/router-01")) == (200, created)
+			assert (await request("GET", "/devices")) == (200, [created])
 
 			assert (await request("POST", "/devices", device))[0] == 409
 			assert (await request("POST", "/devices", {**device, "device_id": "invalid", "ip_address": "::1"}))[0] == 422
@@ -101,19 +97,21 @@ def test_sqlite_endpoints_and_persistence(api_database):
 			offline_device = {**device, "device_id": "switch-01", "device_type": "switch", "status": "offline"}
 			assert (await request("POST", "/devices", offline_device))[0] == 201
 			assert (await request("GET", "/alerts"))[1] == []
-			assert (await request("PATCH", "/devices/router-01/status", {"status": "offline"}))[0] == 200
+			status, updated = await request("PATCH", "/devices/router-01/status", {"status": "offline"})
+			assert status == 200
+			assert updated == {**created, "status": "offline"}
 			assert (await request("PATCH", "/devices/router-01/status", {"status": "offline"}))[0] == 200
 			alerts = (await request("GET", "/alerts"))[1]
 			assert len(alerts) == 1
 			assert alerts[0]["device_id"] == "router-01"
 			assert alerts[0]["message"] == "Device router-01 went offline."
 			assert alerts[0]["timestamp"].endswith("Z")
-			assert (await request("GET", "/devices/summary"))[1] == {
+			assert (await request("GET", "/devices/summary")) == (200, {
 				"total_devices": 2,
 				"online_count": 0,
 				"offline_count": 2,
 				"device_types": ["router", "switch"],
-			}
+			})
 			assert (await request("GET", "/devices/router-01/probe"))[1] == {
 				"device_id": "router-01", "reachable": True, "simulated": True,
 			}
