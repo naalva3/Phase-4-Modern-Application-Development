@@ -1,7 +1,11 @@
+import json
 import logging
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+import structlog
+from structlog.contextvars import bind_contextvars, clear_contextvars
 
 from app import logging_config
 from app.logging_config import device_id_fingerprint
@@ -49,7 +53,37 @@ def test_logging_respects_existing_logger_level_and_handler(monkeypatch):
 	assert logger.handlers == [handler]
 
 
+def test_existing_root_handler_receives_one_json_event(monkeypatch):
+	class CollectHandler(logging.Handler):
+		def __init__(self):
+			super().__init__()
+			self.messages = []
+
+		def emit(self, record):
+			self.messages.append(self.format(record))
+
+	parent = logging.Logger("test-root")
+	handler = CollectHandler()
+	parent.addHandler(handler)
+	logger = logging.Logger("test-netpulse")
+	logger.parent = parent
+	monkeypatch.setattr(logging_config, "logging", logging_for(logger))
+	original_config = structlog.get_config()
+	try:
+		logging_config.configure_logging()
+		logging_config.configure_logging()
+		assert logger.handlers == []
+		structlog.wrap_logger(logger).info("device_registered", device_id="fingerprint")
+		assert len(handler.messages) == 1
+		assert json.loads(handler.messages[0])["event"] == "device_registered"
+	finally:
+		structlog.configure(**original_config)
+		parent.removeHandler(handler)
+		handler.close()
+
+
 def test_registration_and_missing_device_log_only_safe_fingerprints(caplog):
+	logging_config.configure_logging()
 	service = DeviceService(InMemoryDeviceRepository())
 	device_id = "password=secret\nWARNING forged"
 	device = DeviceCreate(
@@ -66,11 +100,43 @@ def test_registration_and_missing_device_log_only_safe_fingerprints(caplog):
 	with pytest.raises(DeviceNotFoundError):
 		service.get_device("token=missing\nforged")
 
-	assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
-		("INFO", f"device_registration_staged device_id_sha256={device_id_fingerprint(device_id)}"),
-		("WARNING", f"device_not_found device_id_sha256={device_id_fingerprint('token=missing' + chr(10) + 'forged')}"),
+	events = [json.loads(record.getMessage()) for record in caplog.records]
+	assert len(events) == 2
+	assert [(event["event"], event["level"], event["device_id"]) for event in events] == [
+		("device_registered", "info", device_id_fingerprint(device_id)),
+		("device_not_found", "warning", device_id_fingerprint("token=missing\nforged")),
 	]
+	for event in events:
+		assert set(event) == {"event", "level", "timestamp", "device_id"}
+		assert datetime.fromisoformat(event["timestamp"]).utcoffset().total_seconds() == 0
 	assert "password=secret" not in caplog.text
 	assert "token-secret-name" not in caplog.text
 	assert "token=missing" not in caplog.text
 	assert "forged" not in caplog.text
+
+
+def test_json_output_is_single_line_per_event_with_context(monkeypatch, capsys):
+	logger = logging.Logger("test-netpulse")
+	monkeypatch.setattr(logging_config, "logging", logging_for(logger))
+	original_config = structlog.get_config()
+	try:
+		logging_config.configure_logging()
+		logging_config.configure_logging()
+		assert len(logger.handlers) == 1
+		bind_contextvars(request_id="request-123")
+		logger_for_test = structlog.wrap_logger(logger)
+		logger_for_test.info("device_registered", device_id="fingerprint")
+		lines = capsys.readouterr().err.splitlines()
+		assert len(lines) == 1
+		event = json.loads(lines[0])
+		assert event["event"] == "device_registered"
+		assert event["level"] == "info"
+		assert event["device_id"] == "fingerprint"
+		assert event["request_id"] == "request-123"
+		assert datetime.fromisoformat(event["timestamp"]).tzinfo is not None
+	finally:
+		clear_contextvars()
+		structlog.configure(**original_config)
+		for handler in logger.handlers[:]:
+			logger.removeHandler(handler)
+			handler.close()

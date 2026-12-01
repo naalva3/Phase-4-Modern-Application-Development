@@ -200,9 +200,11 @@ def test_http_logging_preserves_registration_and_missing_responses(api_database,
 	assert created[0] == 201
 	assert created[1]["device_id"] == "router-01"
 	assert missing == (404, {"detail": "Device 'missing' was not found"})
-	assert [(record.levelname, record.getMessage()) for record in caplog.records
-			if record.name == "netpulse.device_service"] == [
-		("INFO", f"device_registration_staged device_id_sha256={device_id_fingerprint('router-01')}"),
-		("WARNING", f"device_not_found device_id_sha256={device_id_fingerprint('missing')}"),
+	logged = [json.loads(record.getMessage()) for record in caplog.records
+			if record.name == "netpulse.device_service"]
+	assert [(event["event"], event["level"], event["device_id"]) for event in logged] == [
+		("device_registered", "info", device_id_fingerprint("router-01")),
+		("device_not_found", "warning", device_id_fingerprint("missing")),
 	]
+	assert all(set(event) == {"event", "level", "timestamp", "device_id"} for event in logged)
 	assert "Sensitive name" not in caplog.text
