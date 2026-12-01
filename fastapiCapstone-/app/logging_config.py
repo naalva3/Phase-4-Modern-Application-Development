@@ -6,9 +6,20 @@ from types import TracebackType
 from typing import TypeAlias
 
 import structlog
+from structlog.typing import EventDict, WrappedLogger
 
 
 ExceptionInfo: TypeAlias = tuple[type[BaseException], BaseException, TracebackType | None]
+SENSITIVE_FIELDS = frozenset({"password", "token", "api_key", "authorization", "secret"})
+
+
+def redact_sensitive_fields(
+	_logger: WrappedLogger, _method_name: str, event_dict: EventDict
+) -> EventDict:
+	for key in event_dict:
+		if key.lower() in SENSITIVE_FIELDS:
+			event_dict[key] = "***"
+	return event_dict
 
 
 def safe_exception_trace(exc_info: ExceptionInfo) -> str:
@@ -28,6 +39,7 @@ def configure_logging() -> None:
 			structlog.stdlib.add_log_level,
 			structlog.processors.TimeStamper(fmt="iso", utc=True),
 			structlog.processors.ExceptionRenderer(safe_exception_trace),
+			redact_sensitive_fields,
 			structlog.processors.JSONRenderer(),
 		],
 		wrapper_class=structlog.stdlib.BoundLogger,

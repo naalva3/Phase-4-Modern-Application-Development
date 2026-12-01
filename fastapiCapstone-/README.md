@@ -67,6 +67,8 @@ Each request emits one `request_completed` event with its method, route template
 
 Clients may supply one `X-Request-ID` containing 1–64 ASCII letters, digits, underscores, or hyphens. Missing, invalid, or repeated values are replaced with a generated UUID. The chosen value is bound to the request's logging context and returned in the response header. Context is cleared after the request.
 
+As a last-resort safety net, the JSON logging pipeline masks values of top-level fields named `password`, `token`, `api_key`, `authorization`, or `secret`, matched case-insensitively. It does not inspect nested structures or redact values embedded in messages or other field names. Developers must still avoid logging whole request bodies, personal data, and nested sensitive structures.
+
 ## ASGI and WSGI
 
 Uvicorn is the ASGI server and FastAPI provides the ASGI application. ASGI supports asynchronous endpoints, such as the simulated probe, unlike the older synchronous WSGI interface. In this small lab, the async probe currently performs a synchronous SQLAlchemy lookup on the event loop, which can block it; for production, move that lookup to a sync route or worker thread, or use an async database driver.

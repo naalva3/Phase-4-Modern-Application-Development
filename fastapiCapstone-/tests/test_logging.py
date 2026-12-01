@@ -139,3 +139,36 @@ def test_json_output_is_single_line_per_event_with_context(monkeypatch, capsys):
 		for handler in logger.handlers[:]:
 			logger.removeHandler(handler)
 			handler.close()
+
+
+def test_sensitive_fields_are_redacted_in_json_output(monkeypatch, capsys):
+	logger = logging.Logger("test-netpulse")
+	monkeypatch.setattr(logging_config, "logging", logging_for(logger))
+	original_config = structlog.get_config()
+	try:
+		logging_config.configure_logging()
+		bind_contextvars(AuThOrIzAtIoN="DEMO-CONTEXT")
+		structlog.wrap_logger(logger).info(
+			"redaction_demo",
+			token="DEMO-DO-NOT-USE",
+			device_id="RTR-TEST",
+			Password="DEMO-PASSWORD",
+			API_KEY="DEMO-KEY",
+			SeCrEt="DEMO-SECRET",
+			token_hint="safe-value",
+		)
+		lines = capsys.readouterr().err.splitlines()
+		assert len(lines) == 1
+		event = json.loads(lines[0])
+		for key in ("token", "Password", "API_KEY", "AuThOrIzAtIoN", "SeCrEt"):
+			assert event[key] == "***"
+		assert event["device_id"] == "RTR-TEST"
+		assert event["token_hint"] == "safe-value"
+		assert event["event"] == "redaction_demo"
+		assert "DEMO-" not in lines[0]
+	finally:
+		clear_contextvars()
+		structlog.configure(**original_config)
+		for handler in logger.handlers[:]:
+			logger.removeHandler(handler)
+			handler.close()
