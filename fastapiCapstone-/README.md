@@ -4,6 +4,8 @@ A small modular FastAPI service for registering and managing network devices. Ro
 
 On startup, the app creates a local SQLite database (`netpulse.db`) and its tables if needed. Devices and alerts persist across restarts. The database is relative to the working directory used to start the application. Each request uses a session whose dependency commits on success and rolls back on failure.
 
+Application logging defaults to INFO and uses named `netpulse` loggers. Registration emits a `device_registration_staged` event before the request transaction commits; missing devices emit a `device_not_found` warning. Device IDs are represented only by SHA-256 fingerprints, and request bodies are not logged by these events.
+
 ## Setup
 
 From the project root, create and activate a virtual environment, then install the dependencies:

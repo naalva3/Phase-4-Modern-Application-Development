@@ -1,4 +1,7 @@
+import logging
+
 from app.events import create_offline_alert
+from app.logging_config import device_id_fingerprint
 from app.models import (
 	DeviceCreate,
 	DeviceResponse,
@@ -8,6 +11,9 @@ from app.models import (
 	StatusUpdate,
 )
 from app.repositories.contracts import DeviceRepository
+
+
+logger = logging.getLogger("netpulse.device_service")
 
 
 class DeviceAlreadyExistsError(Exception):
@@ -33,7 +39,12 @@ class DeviceService:
 			ip_address=device.ip_address,
 			status=device.status,
 		)
-		return self._repository.add_device(response)
+		registered = self._repository.add_device(response)
+		logger.info(
+			"device_registration_staged device_id_sha256=%s",
+			device_id_fingerprint(device.device_id),
+		)
+		return registered
 
 	def list(self) -> list[DeviceResponse]:
 		return self._repository.list_devices()
@@ -57,6 +68,10 @@ class DeviceService:
 	def get_device(self, device_id: str) -> DeviceResponse:
 		device = self._repository.get_device(device_id)
 		if device is None:
+			logger.warning(
+				"device_not_found device_id_sha256=%s",
+				device_id_fingerprint(device_id),
+			)
 			raise DeviceNotFoundError(f"Device '{device_id}' was not found")
 		return device
 
@@ -74,6 +89,10 @@ class DeviceService:
 		)
 		updated_device = self._repository.update_status(device_id, status)
 		if updated_device is None:
+			logger.warning(
+				"device_not_found device_id_sha256=%s",
+				device_id_fingerprint(device_id),
+			)
 			raise DeviceNotFoundError(f"Device '{device_id}' was not found")
 
 		if device.status == "online" and status == "offline":

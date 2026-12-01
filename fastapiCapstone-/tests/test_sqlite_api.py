@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 import pytest
 from fastapi import Depends
@@ -9,6 +10,7 @@ from app import main
 from app.db import database
 from app.db.database import get_session
 from app.dependencies import get_device_repository, get_device_service
+from app.logging_config import device_id_fingerprint
 from app.repositories.contracts import DeviceRepository
 from app.services.device_service import DeviceService
 
@@ -180,3 +182,27 @@ def test_failed_response_rolls_back_device_and_alert(api_database):
 		asyncio.run(run())
 	finally:
 		main.app.router.routes[:] = original_routes
+
+
+def test_http_logging_preserves_registration_and_missing_responses(api_database, caplog):
+	caplog.set_level(logging.INFO, logger="netpulse.device_service")
+
+	async def run():
+		async with main.app.router.lifespan_context(main.app):
+			created = await request("POST", "/devices", {
+				"device_id": "router-01", "name": "Sensitive name",
+				"device_type": "router", "ip_address": "192.0.2.1",
+			})
+			missing = await request("GET", "/devices/missing")
+			return created, missing
+
+	created, missing = asyncio.run(run())
+	assert created[0] == 201
+	assert created[1]["device_id"] == "router-01"
+	assert missing == (404, {"detail": "Device 'missing' was not found"})
+	assert [(record.levelname, record.getMessage()) for record in caplog.records
+			if record.name == "netpulse.device_service"] == [
+		("INFO", f"device_registration_staged device_id_sha256={device_id_fingerprint('router-01')}"),
+		("WARNING", f"device_not_found device_id_sha256={device_id_fingerprint('missing')}"),
+	]
+	assert "Sensitive name" not in caplog.text

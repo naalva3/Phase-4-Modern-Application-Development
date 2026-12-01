@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 
 import app.db.models
 from app.db.database import Base, engine, get_session
+from app.logging_config import configure_logging
 from app.routes.alerts import router as alerts_router
 from app.routes.devices import router as devices_router
 from app.routes.health import router as health_router
@@ -14,6 +15,7 @@ from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFound
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+	configure_logging()
 	Base.metadata.create_all(bind=engine)
 	yield
 
