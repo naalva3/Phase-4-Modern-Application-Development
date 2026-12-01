@@ -6,6 +6,8 @@ On startup, the app creates a local SQLite database (`netpulse.db`) and its tabl
 
 Application logging defaults to INFO and uses named `netpulse` loggers with one JSON object per event. Registration emits a `device_registered` event when the write is staged, before the request transaction commits; missing devices emit a `device_not_found` warning. The `device_id` field contains a SHA-256 fingerprint, not the raw ID, and request bodies are not logged by these events.
 
+Every request receives an `X-Request-ID` response header, also included as `request_id` in application logs. A single client-supplied ID is accepted only if it is 1–64 ASCII letters, digits, underscores or hyphens; otherwise a new UUID is generated.
+
 ## Setup
 
 From the project root, create and activate a virtual environment, then install the dependencies:

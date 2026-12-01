@@ -206,5 +206,5 @@ def test_http_logging_preserves_registration_and_missing_responses(api_database,
 		("device_registered", "info", device_id_fingerprint("router-01")),
 		("device_not_found", "warning", device_id_fingerprint("missing")),
 	]
-	assert all(set(event) == {"event", "level", "timestamp", "device_id"} for event in logged)
+	assert all(set(event) == {"event", "level", "timestamp", "device_id", "request_id"} for event in logged)
 	assert "Sensitive name" not in caplog.text

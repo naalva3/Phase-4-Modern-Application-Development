@@ -1,8 +1,11 @@
-from collections.abc import AsyncIterator
+import re
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from structlog.contextvars import bind_contextvars, clear_contextvars
 
 import app.db.models
 from app.db.database import Base, engine, get_session
@@ -25,6 +28,27 @@ app = FastAPI(
 	lifespan=lifespan,
 	dependencies=[Depends(get_session, scope="function")],
 )
+
+
+@app.middleware("http")
+async def request_id_middleware(
+	request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+	clear_contextvars()
+	try:
+		values = request.headers.getlist("X-Request-ID")
+		if len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", values[0]):
+			request_id = values[0]
+		else:
+			request_id = uuid.uuid4().hex
+		bind_contextvars(request_id=request_id)
+		response = await call_next(request)
+		response.headers["X-Request-ID"] = request_id
+		return response
+	finally:
+		clear_contextvars()
+
+
 @app.exception_handler(DeviceAlreadyExistsError)
 async def device_already_exists_handler(
 	request: Request, error: DeviceAlreadyExistsError
