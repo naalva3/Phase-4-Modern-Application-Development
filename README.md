@@ -15,6 +15,6 @@ The original API uses SQLite by default; the in-memory repository remains availa
 
 ## Submission evidence
 
-Open the self-contained [submission evidence](./fastapiCapstone-/submission-evidence.html) in a browser. It captures the Hands-on 3 endpoints, example devices and alerts, restart persistence, pytest output, commit, and ASGI note. The screenshots are a historical snapshot; subsequent logging and request-ID work is documented in the project README and Git history.
+Submission evidence is stored locally in the Git-ignored `submissions/` folder. It is not included in repository clones. Avoid including databases, credentials, or personal data in submissions.
 
 Do not submit `netpulse.db` or other local database files. They are ignored by Git.

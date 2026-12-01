@@ -95,4 +95,4 @@ The suite covers API responses, summary and alert rules, repository behavior, pe
 
 ## Submission evidence
 
-The [submission evidence HTML](./submission-evidence.html) is a self-contained snapshot of the Hands-on 3 walkthrough, including endpoint screenshots, restart persistence, test output, the Git commit, and the ASGI note. It does not contain a database file; it predates the later structured logging and request-ID exercises.
+Submission evidence is kept locally in the repository's ignored `submissions/` directory, rather than committed to the repository. Do not include database files, credentials, or personal data in submissions.
