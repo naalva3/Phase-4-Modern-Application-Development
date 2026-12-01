@@ -12,6 +12,7 @@ from app.db.database import get_session
 from app.dependencies import get_device_repository, get_device_service
 from app.logging_config import device_id_fingerprint
 from app.repositories.contracts import DeviceRepository
+from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.services.device_service import DeviceService
 
 
@@ -41,7 +42,7 @@ def api_database(sqlite_engine, monkeypatch):
 	return events
 
 
-async def request(method, path, body=None, events=None):
+async def request(method, path, body=None, events=None, request_id=None):
 	messages = []
 	payload = b"" if body is None else json.dumps(body).encode()
 
@@ -67,6 +68,8 @@ async def request(method, path, body=None, events=None):
 		"server": ("testserver", 80),
 		"client": ("testclient", 1234),
 	}
+	if request_id is not None:
+		scope["headers"].append((b"x-request-id", request_id.encode("ascii")))
 	await main.app(scope, receive, send)
 	status = next(message["status"] for message in messages if message["type"] == "http.response.start")
 	content = b"".join(message.get("body", b"") for message in messages if message["type"] == "http.response.body")
@@ -185,7 +188,7 @@ def test_failed_response_rolls_back_device_and_alert(api_database):
 
 
 def test_http_logging_preserves_registration_and_missing_responses(api_database, caplog):
-	caplog.set_level(logging.INFO, logger="netpulse.device_service")
+	caplog.set_level(logging.INFO, logger="netpulse")
 
 	async def run():
 		async with main.app.router.lifespan_context(main.app):
@@ -201,10 +204,93 @@ def test_http_logging_preserves_registration_and_missing_responses(api_database,
 	assert created[1]["device_id"] == "router-01"
 	assert missing == (404, {"detail": "Device 'missing' was not found"})
 	logged = [json.loads(record.getMessage()) for record in caplog.records
-			if record.name == "netpulse.device_service"]
+			if record.name.startswith("netpulse.")]
 	assert [(event["event"], event["level"], event["device_id"]) for event in logged] == [
+		("device_registration_requested", "info", device_id_fingerprint("router-01")),
 		("device_registered", "info", device_id_fingerprint("router-01")),
 		("device_not_found", "warning", device_id_fingerprint("missing")),
 	]
+	assert logged[0]["request_id"] == logged[1]["request_id"]
 	assert all(set(event) == {"event", "level", "timestamp", "device_id", "request_id"} for event in logged)
 	assert "Sensitive name" not in caplog.text
+
+
+def test_workflow_events_are_correlated_and_match_transitions(api_database, caplog):
+	caplog.set_level(logging.INFO, logger="netpulse")
+	device = {
+		"device_id": "router-01",
+		"name": "Private device name",
+		"device_type": "router",
+		"ip_address": "192.0.2.1",
+	}
+
+	async def run():
+		async with main.app.router.lifespan_context(main.app):
+			assert (await request("POST", "/devices", device, request_id="create-1"))[0] == 201
+			assert (await request("POST", "/devices", device, request_id="duplicate-1"))[0] == 409
+			assert (await request("POST", "/devices", {**device, "ip_address": "::1"},
+								request_id="invalid-1"))[0] == 422
+			assert (await request("PATCH", "/devices/router-01/status", {"status": "offline"},
+								request_id="offline-1"))[0] == 200
+			assert (await request("PATCH", "/devices/router-01/status", {"status": "offline"},
+								request_id="repeat-1"))[0] == 200
+			assert (await request("PATCH", "/devices/router-01/status", {"status": "online"},
+								request_id="online-1"))[0] == 200
+			assert (await request("PATCH", "/devices/missing/status", {"status": "offline"},
+								request_id="missing-1"))[0] == 404
+			assert len((await request("GET", "/alerts"))[1]) == 1
+
+	asyncio.run(run())
+	logged = [json.loads(record.getMessage()) for record in caplog.records
+			if record.name.startswith("netpulse.")]
+	assert [(item["event"], item["request_id"]) for item in logged] == [
+		("device_registration_requested", "create-1"),
+		("device_registered", "create-1"),
+		("device_registration_requested", "duplicate-1"),
+		("device_status_changed", "offline-1"),
+		("offline_alert_created", "offline-1"),
+		("device_status_changed", "online-1"),
+		("device_not_found", "missing-1"),
+	]
+	assert (logged[3]["previous_status"], logged[3]["status"]) == ("online", "offline")
+	assert (logged[5]["previous_status"], logged[5]["status"]) == ("offline", "online")
+	assert all(item["device_id"] == device_id_fingerprint(
+		"missing" if item["request_id"] == "missing-1" else "router-01"
+	) for item in logged)
+	assert "Private device name" not in caplog.text
+
+
+def test_alert_write_failure_rolls_back_without_alert_created_event(api_database, caplog, monkeypatch):
+	caplog.set_level(logging.INFO, logger="netpulse")
+	original_save_alert = SQLAlchemyDeviceRepository.save_alert
+
+	def fail_after_staging_alert(repository, alert):
+		original_save_alert(repository, alert)
+		raise RuntimeError("injected alert write failure")
+
+	async def run():
+		async with main.app.router.lifespan_context(main.app):
+			device = {
+				"device_id": "router-01",
+				"name": "Router",
+				"device_type": "router",
+				"ip_address": "192.0.2.1",
+			}
+			assert (await request("POST", "/devices", device))[0] == 201
+			caplog.clear()
+			api_database.clear()
+			with monkeypatch.context() as patch:
+				patch.setattr(SQLAlchemyDeviceRepository, "save_alert", fail_after_staging_alert)
+				with pytest.raises(RuntimeError, match="injected alert write failure"):
+					await request("PATCH", "/devices/router-01/status", {"status": "offline"},
+								request_id="failed-1")
+			assert api_database == ["open", "rollback", "close"]
+			assert (await request("GET", "/devices/router-01"))[1]["status"] == "online"
+			assert (await request("GET", "/alerts"))[1] == []
+
+	asyncio.run(run())
+	logged = [json.loads(record.getMessage()) for record in caplog.records
+			if record.name.startswith("netpulse.")]
+	assert [(item["event"], item["request_id"]) for item in logged] == [
+		("device_status_changed", "failed-1"),
+	]

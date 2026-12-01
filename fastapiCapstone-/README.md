@@ -61,7 +61,7 @@ Each request uses a function-scoped session. The session dependency commits once
 
 ## Structured logging and request IDs
 
-Application logging defaults to INFO and uses named `netpulse` loggers integrated with standard Python logging. Structlog emits JSON events with `event`, `level`, `timestamp`, `device_id`, and, for HTTP requests, `request_id`. Registration emits `device_registered` when the write is **staged**, before commit; a missing device emits `device_not_found` at WARNING level. The `device_id` value is a SHA-256 fingerprint, not the raw ID. These business events do not log request bodies.
+Application logging defaults to INFO and uses named `netpulse` loggers integrated with standard Python logging. Structlog emits JSON events with `event`, `level`, `timestamp`, `device_id`, and, for HTTP requests, `request_id`. A valid registration request emits `device_registration_requested`, including on a duplicate; after the insert is staged it emits `device_registered`. Actual status transitions emit `device_status_changed` with previous and new statuses, and an online-to-offline transition also emits `offline_alert_created` when the alert is staged. These events occur **before transaction commit**, so they do not prove the writes were persisted. A missing device emits `device_not_found` at WARNING level. The `device_id` value is a SHA-256 fingerprint, not the raw ID. These business events do not log request bodies.
 
 Clients may supply one `X-Request-ID` containing 1–64 ASCII letters, digits, underscores, or hyphens. Missing, invalid, or repeated values are replaced with a generated UUID. The chosen value is bound to the request's logging context and returned in the response header. Context is cleared after the request.
 
