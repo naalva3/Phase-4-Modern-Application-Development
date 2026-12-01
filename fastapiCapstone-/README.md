@@ -1,65 +1,84 @@
-# Device API
+# NetPulse Device API
 
-A small modular FastAPI service for registering and managing network devices. Routes handle HTTP requests, the service layer applies device rules, the repository stores data in SQLite, and the events module creates alerts when a device goes offline.
+NetPulse is a training FastAPI application for registering network devices, tracking their status, and generating offline alerts. It demonstrates layered design, async programming, SQLite persistence, transaction handling, testing, and structured logging.
 
-On startup, the app creates a local SQLite database (`netpulse.db`) and its tables if needed. Devices and alerts persist across restarts. The database is relative to the working directory used to start the application. Each request uses a session whose dependency commits on success and rolls back on failure.
+## Setup and run
 
-Application logging defaults to INFO and uses named `netpulse` loggers with one JSON object per event. Registration emits a `device_registered` event when the write is staged, before the request transaction commits; missing devices emit a `device_not_found` warning. The `device_id` field contains a SHA-256 fingerprint, not the raw ID, and request bodies are not logged by these events.
+Run these commands from this directory (`fastapiCapstone-`), using a Python version that supports the project's type syntax (Python 3.10 or later):
 
-Every request receives an `X-Request-ID` response header, also included as `request_id` in application logs. A single client-supplied ID is accepted only if it is 1–64 ASCII letters, digits, underscores or hyphens; otherwise a new UUID is generated.
-
-## Setup
-
-From the project root, create and activate a virtual environment, then install the dependencies:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-```
-
-## Run
-
-Start the development server from the project root:
-
-```bash
 python -m uvicorn app.main:app --reload
 ```
 
-Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) for the interactive Swagger UI. The generated OpenAPI document is at [http://127.0.0.1:8000/openapi.json](http://127.0.0.1:8000/openapi.json).
+On macOS or Linux, activate the environment with `source .venv/bin/activate` instead. The dependencies include FastAPI 0.121 or newer, SQLAlchemy 2.x, Uvicorn, Pydantic, pytest, and structlog.
 
-Uvicorn is the ASGI server and FastAPI provides the ASGI application. ASGI supports asynchronous endpoints, such as the simulated probe, unlike the older synchronous WSGI interface. In this small lab, the async probe currently performs a synchronous SQLAlchemy lookup on the event loop, which can block it; for production, move that lookup to a sync route or worker thread, or use an async database driver.
+Open [Swagger UI](http://127.0.0.1:8000/docs) to try the endpoints, or view the [OpenAPI document](http://127.0.0.1:8000/openapi.json). `--reload` is intended for development.
 
-Run the standalone asynchronous probe timing demo from the project root (no database or API server required):
+## API walkthrough
 
-```bash
-python -m examples.async_probe_demo
-```
+In Swagger UI, use **Try it out** and **Execute** for each request:
 
-Demonstrate create, read, update, and delete with a separate temporary SQLite database:
+1. `POST /devices` with the following body creates a device and returns `201`:
 
-```bash
+   ```json
+   {
+     "device_id": "router-01",
+     "name": "Main router",
+     "device_type": "router",
+     "ip_address": "192.168.1.10",
+     "status": "online"
+   }
+   ```
+
+2. Use `GET /devices` to list devices and `GET /devices/router-01` to read one. `GET /devices/summary` reports the total, online and offline counts, and sorted unique device types.
+3. Use `PATCH /devices/router-01/status` with `{"status": "offline"}` to update the device. `GET /alerts` then shows the offline alert.
+4. `GET /devices/router-01/probe` runs a **simulated** async probe; it does not change the device or alerts. `GET /health` returns `{"status": "ok"}`.
+
+The `device_type` must be `router`, `switch`, or `server`; `ip_address` must be IPv4; and `status` is `online` or `offline`, defaulting to `online`. Duplicate IDs return `409`, missing devices return `404`, and invalid input returns `422`.
+
+An alert is created only on an **online-to-offline transition**. Registering an already-offline device or repeating an offline update does not create an alert. Returning online and going offline again creates a new alert.
+
+There is no public DELETE endpoint. To demonstrate all four CRUD operations without changing the app database, run:
+
+```powershell
 python -m examples.sqlite_crud_demo
 ```
 
-The demo deletes only its temporary sample device; there is no public delete endpoint.
+The demo creates its own temporary SQLite database and deletes only its sample device. To compare sequential and concurrent simulated probes, run `python -m examples.async_probe_demo`.
 
-## Endpoints
+## Persistence and architecture
 
-- `POST /devices` registers a device and returns `201`.
-- `GET /devices` lists registered devices.
-- `GET /devices/summary` returns device totals, status counts, and sorted unique device types.
-- `GET /devices/{device_id}` retrieves a device.
-- `PATCH /devices/{device_id}/status` updates a device to `online` or `offline`.
-- `GET /alerts` lists offline alerts. An alert is created when an existing device changes from `online` to `offline`.
-- `GET /health` returns `{"status":"ok"}`.
+The HTTP routes call `DeviceService`, which uses the `DeviceRepository` protocol. The active `SQLAlchemyDeviceRepository` stores devices and alerts in SQLite; the in-memory implementation is retained for tests and comparison. Pydantic models define the API contracts, while ORM rows remain in the database layer.
 
-Device types are `router`, `switch`, or `server`; IP addresses must be IPv4. Status defaults to `online` when omitted during registration.
+On startup, SQLAlchemy creates missing tables using `Base.metadata.create_all`. The SQLite URL is `sqlite:///./netpulse.db`, so the database location depends on the **working directory** used to launch Uvicorn. Restarting from the same directory preserves devices and alerts. This beginner lab has no migration framework; `create_all` does not migrate existing tables.
+
+Each request uses a function-scoped session. The session dependency commits once on successful completion, rolls back on an exception, and closes the session. A status change and its offline alert are staged in the same transaction, so a failed transaction persists neither. Repository methods do not commit.
+
+`netpulse.db` and its SQLite sidecar files are ignored by Git. Do not include them in a submission. `__pycache__` is also ignored for new files, although some historical bytecode files are already tracked in this repository.
+
+## Structured logging and request IDs
+
+Application logging defaults to INFO and uses named `netpulse` loggers integrated with standard Python logging. Structlog emits JSON events with `event`, `level`, `timestamp`, `device_id`, and, for HTTP requests, `request_id`. Registration emits `device_registered` when the write is **staged**, before commit; a missing device emits `device_not_found` at WARNING level. The `device_id` value is a SHA-256 fingerprint, not the raw ID. These business events do not log request bodies.
+
+Clients may supply one `X-Request-ID` containing 1–64 ASCII letters, digits, underscores, or hyphens. Missing, invalid, or repeated values are replaced with a generated UUID. The chosen value is bound to the request's logging context and returned in the response header. Context is cleared after the request.
+
+## ASGI and WSGI
+
+Uvicorn is the ASGI server and FastAPI provides the ASGI application. ASGI supports asynchronous endpoints, such as the simulated probe, unlike the older synchronous WSGI interface. In this small lab, the async probe currently performs a synchronous SQLAlchemy lookup on the event loop, which can block it; for production, move that lookup to a sync route or worker thread, or use an async database driver.
 
 ## Tests
 
-Run the service tests from the project root:
+From this directory, run:
 
-```bash
+```powershell
 python -m pytest -q
 ```
+
+The suite covers API responses, summary and alert rules, repository behavior, persistence across sessions, rollback atomicity, structured logging, and request-ID validation and isolation. SQLite tests use temporary databases rather than the normal `netpulse.db`. The original in-memory service and `asyncio.run` probe tests remain part of the suite.
+
+## Submission evidence
+
+The [submission evidence HTML](./submission-evidence.html) is a self-contained snapshot of the Hands-on 3 walkthrough, including endpoint screenshots, restart persistence, test output, the Git commit, and the ASGI note. It does not contain a database file; it predates the later structured logging and request-ID exercises.
