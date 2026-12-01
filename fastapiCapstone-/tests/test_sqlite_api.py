@@ -42,7 +42,7 @@ def api_database(sqlite_engine, monkeypatch):
 	return events
 
 
-async def request(method, path, body=None, events=None, request_id=None):
+async def request(method, path, body=None, events=None, request_id=None, query_string=b""):
 	messages = []
 	payload = b"" if body is None else json.dumps(body).encode()
 
@@ -62,7 +62,7 @@ async def request(method, path, body=None, events=None, request_id=None):
 		"scheme": "http",
 		"path": path,
 		"raw_path": path.encode(),
-		"query_string": b"",
+		"query_string": query_string,
 		"root_path": "",
 		"headers": [(b"content-type", b"application/json")],
 		"server": ("testserver", 80),
@@ -204,14 +204,16 @@ def test_http_logging_preserves_registration_and_missing_responses(api_database,
 	assert created[1]["device_id"] == "router-01"
 	assert missing == (404, {"detail": "Device 'missing' was not found"})
 	logged = [json.loads(record.getMessage()) for record in caplog.records
-			if record.name.startswith("netpulse.")]
+			if record.name.startswith("netpulse.")
+			and json.loads(record.getMessage())["event"] != "request_completed"]
 	assert [(event["event"], event["level"], event["device_id"]) for event in logged] == [
 		("device_registration_requested", "info", device_id_fingerprint("router-01")),
 		("device_registered", "info", device_id_fingerprint("router-01")),
-		("device_not_found", "warning", device_id_fingerprint("missing")),
+		("device_error", "warning", device_id_fingerprint("missing")),
 	]
 	assert logged[0]["request_id"] == logged[1]["request_id"]
-	assert all(set(event) == {"event", "level", "timestamp", "device_id", "request_id"} for event in logged)
+	assert set(logged[2]) == {"event", "level", "timestamp", "device_id", "request_id", "error_type"}
+	assert logged[2]["error_type"] == "DeviceNotFoundError"
 	assert "Sensitive name" not in caplog.text
 
 
@@ -241,19 +243,32 @@ def test_workflow_events_are_correlated_and_match_transitions(api_database, capl
 			assert len((await request("GET", "/alerts"))[1]) == 1
 
 	asyncio.run(run())
+	completions = [json.loads(record.getMessage()) for record in caplog.records
+				   if record.name == "netpulse.http"
+				   and json.loads(record.getMessage())["event"] == "request_completed"]
+	assert [(item["request_id"], item["status_code"]) for item in completions[:-1]] == [
+		("create-1", 201), ("duplicate-1", 409), ("invalid-1", 422),
+		("offline-1", 200), ("repeat-1", 200), ("online-1", 200), ("missing-1", 404),
+	]
+	assert completions[-1]["path"] == "/alerts"
 	logged = [json.loads(record.getMessage()) for record in caplog.records
-			if record.name.startswith("netpulse.")]
+			if record.name.startswith("netpulse.")
+			and json.loads(record.getMessage())["event"] != "request_completed"]
 	assert [(item["event"], item["request_id"]) for item in logged] == [
 		("device_registration_requested", "create-1"),
 		("device_registered", "create-1"),
 		("device_registration_requested", "duplicate-1"),
+		("device_error", "duplicate-1"),
 		("device_status_changed", "offline-1"),
 		("offline_alert_created", "offline-1"),
 		("device_status_changed", "online-1"),
-		("device_not_found", "missing-1"),
+		("device_error", "missing-1"),
 	]
-	assert (logged[3]["previous_status"], logged[3]["status"]) == ("online", "offline")
-	assert (logged[5]["previous_status"], logged[5]["status"]) == ("offline", "online")
+	assert (logged[4]["previous_status"], logged[4]["status"]) == ("online", "offline")
+	assert (logged[6]["previous_status"], logged[6]["status"]) == ("offline", "online")
+	assert [item["error_type"] for item in logged if item["event"] == "device_error"] == [
+		"DeviceAlreadyExistsError", "DeviceNotFoundError",
+	]
 	assert all(item["device_id"] == device_id_fingerprint(
 		"missing" if item["request_id"] == "missing-1" else "router-01"
 	) for item in logged)
@@ -290,7 +305,61 @@ def test_alert_write_failure_rolls_back_without_alert_created_event(api_database
 
 	asyncio.run(run())
 	logged = [json.loads(record.getMessage()) for record in caplog.records
-			if record.name.startswith("netpulse.")]
+			if record.name.startswith("netpulse.")
+			and json.loads(record.getMessage())["event"] == "device_status_changed"]
 	assert [(item["event"], item["request_id"]) for item in logged] == [
 		("device_status_changed", "failed-1"),
 	]
+
+
+def test_request_completion_timing_paths_and_errors(api_database, caplog):
+	caplog.set_level(logging.INFO, logger="netpulse")
+	original_routes = main.app.router.routes[:]
+
+	@main.app.get("/test-timing/{item_id}")
+	async def timed_route(item_id: str):
+		await asyncio.sleep(0.02)
+		return {"item_id": item_id}
+
+	@main.app.get("/test-error")
+	async def failing_route():
+		raise RuntimeError("password=secret database://user:password@host/token")
+
+	try:
+		async def run():
+			async with main.app.router.lifespan_context(main.app):
+				assert (await request(
+					"GET", "/test-timing/private-id", request_id="timed-1",
+					query_string=b"token=secret-query",
+				))[0] == 200
+				assert (await request("GET", "/does-not-exist", request_id="unmatched-1"))[0] == 404
+				assert (await request("GET", "/devices/missing", request_id="missing-1"))[0] == 404
+				with pytest.raises(RuntimeError, match="password=secret"):
+					await request("GET", "/test-error", request_id="error-1")
+
+		asyncio.run(run())
+	finally:
+		main.app.router.routes[:] = original_routes
+
+	logged = [json.loads(record.getMessage()) for record in caplog.records
+			if record.name.startswith("netpulse.")]
+	completed = [item for item in logged if item["event"] == "request_completed"]
+	assert [(item["request_id"], item["path"], item["status_code"]) for item in completed] == [
+		("timed-1", "/test-timing/{item_id}", 200),
+		("unmatched-1", "/does-not-exist", 404),
+		("missing-1", "/devices/{device_id}", 404),
+		("error-1", "/test-error", 500),
+	]
+	assert all(item["method"] == "GET" and item["level"] == "info" for item in completed)
+	assert all(isinstance(item["duration_ms"], (int, float)) and item["duration_ms"] >= 0
+			   for item in completed)
+	assert completed[0]["duration_ms"] >= 15
+	failures = [item for item in logged if item["event"] == "request_failed"]
+	assert len(failures) == 1
+	assert failures[0]["level"] == "error"
+	assert failures[0]["request_id"] == "error-1"
+	assert failures[0]["error_type"] == "RuntimeError"
+	assert "failing_route" in failures[0]["exception"]
+	assert "secret" not in caplog.text
+	assert "database://" not in caplog.text
+	assert "private-id" not in caplog.text

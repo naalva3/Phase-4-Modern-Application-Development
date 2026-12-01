@@ -101,10 +101,9 @@ def test_registration_and_missing_device_log_only_safe_fingerprints(caplog):
 		service.get_device("token=missing\nforged")
 
 	events = [json.loads(record.getMessage()) for record in caplog.records]
-	assert len(events) == 2
+	assert len(events) == 1
 	assert [(event["event"], event["level"], event["device_id"]) for event in events] == [
 		("device_registered", "info", device_id_fingerprint(device_id)),
-		("device_not_found", "warning", device_id_fingerprint("token=missing\nforged")),
 	]
 	for event in events:
 		assert set(event) == {"event", "level", "timestamp", "device_id"}

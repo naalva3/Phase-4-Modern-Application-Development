@@ -1,19 +1,24 @@
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+import structlog
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
 import app.db.models
 from app.db.database import Base, engine, get_session
-from app.logging_config import configure_logging
+from app.logging_config import configure_logging, device_id_fingerprint
 from app.routes.alerts import router as alerts_router
 from app.routes.devices import router as devices_router
 from app.routes.health import router as health_router
 from app.services.device_service import DeviceAlreadyExistsError, DeviceNotFoundError
+
+
+logger = structlog.get_logger("netpulse.http")
 
 
 @asynccontextmanager
@@ -35,6 +40,7 @@ async def request_id_middleware(
 	request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
 	clear_contextvars()
+	started = time.perf_counter()
 	try:
 		values = request.headers.getlist("X-Request-ID")
 		if len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", values[0]):
@@ -42,7 +48,24 @@ async def request_id_middleware(
 		else:
 			request_id = uuid.uuid4().hex
 		bind_contextvars(request_id=request_id)
-		response = await call_next(request)
+		status_code = 500
+		try:
+			response = await call_next(request)
+			status_code = response.status_code
+		except Exception as error:
+			# stdlib logger.exception would append a second, unsanitized traceback.
+			logger.error("request_failed", error_type=type(error).__name__, exc_info=True)
+			raise
+		finally:
+			route = request.scope.get("route")
+			path = getattr(route, "path", None) or request.url.path
+			logger.info(
+				"request_completed",
+				method=request.method,
+				path=path,
+				status_code=status_code,
+				duration_ms=(time.perf_counter() - started) * 1000,
+			)
 		response.headers["X-Request-ID"] = request_id
 		return response
 	finally:
@@ -53,6 +76,11 @@ async def request_id_middleware(
 async def device_already_exists_handler(
 	request: Request, error: DeviceAlreadyExistsError
 ) -> JSONResponse:
+	logger.warning(
+		"device_error",
+		error_type=type(error).__name__,
+		device_id=device_id_fingerprint(error.device_id),
+	)
 	return JSONResponse(status_code=409, content={"detail": str(error)})
 
 
@@ -60,6 +88,11 @@ async def device_already_exists_handler(
 async def device_not_found_handler(
 	request: Request, error: DeviceNotFoundError
 ) -> JSONResponse:
+	logger.warning(
+		"device_error",
+		error_type=type(error).__name__,
+		device_id=device_id_fingerprint(error.device_id),
+	)
 	return JSONResponse(status_code=404, content={"detail": str(error)})
 
 

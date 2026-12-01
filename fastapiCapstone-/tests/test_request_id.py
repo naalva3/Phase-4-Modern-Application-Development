@@ -62,7 +62,7 @@ async def send_request(path, headers=()):
 
 @pytest.mark.parametrize("value", [b"a", b"abc_X-09", b"A" * 64])
 def test_valid_request_ids_are_echoed_and_logged(application_database, caplog, value):
-	caplog.set_level(logging.WARNING, logger="netpulse.device_service")
+	caplog.set_level(logging.WARNING, logger="netpulse.http")
 
 	async def run():
 		async with main.app.router.lifespan_context(main.app):
@@ -73,7 +73,7 @@ def test_valid_request_ids_are_echoed_and_logged(application_database, caplog, v
 	assert body == {"detail": "Device 'missing' was not found"}
 	assert request_id == value.decode("ascii")
 	log = json.loads(next(record.getMessage() for record in caplog.records
-							if record.name == "netpulse.device_service"))
+							if record.name == "netpulse.http" and record.levelno == logging.WARNING))
 	assert log["request_id"] == request_id
 
 
@@ -83,7 +83,7 @@ def test_valid_request_ids_are_echoed_and_logged(application_database, caplog, v
 	 (b"\xff",), (b"safe-id", b"second-id")],
 )
 def test_invalid_or_missing_ids_are_replaced(application_database, caplog, headers):
-	caplog.set_level(logging.WARNING, logger="netpulse.device_service")
+	caplog.set_level(logging.WARNING, logger="netpulse.http")
 
 	async def run():
 		async with main.app.router.lifespan_context(main.app):
@@ -94,7 +94,7 @@ def test_invalid_or_missing_ids_are_replaced(application_database, caplog, heade
 	assert re.fullmatch(r"[0-9a-f]{32}", request_id)
 	assert uuid.UUID(hex=request_id).version == 4
 	logs = [json.loads(record.getMessage()) for record in caplog.records
-			if record.name == "netpulse.device_service"]
+			if record.name == "netpulse.http" and record.levelno == logging.WARNING]
 	assert len(logs) == 1
 	assert logs[0]["request_id"] == request_id
 	assert "bad.value" not in caplog.text
@@ -102,7 +102,7 @@ def test_invalid_or_missing_ids_are_replaced(application_database, caplog, heade
 
 
 def test_concurrent_requests_have_isolated_context(application_database, caplog):
-	caplog.set_level(logging.WARNING, logger="netpulse.device_service")
+	caplog.set_level(logging.WARNING, logger="netpulse.http")
 
 	async def run():
 		async with main.app.router.lifespan_context(main.app):
@@ -114,7 +114,7 @@ def test_concurrent_requests_have_isolated_context(application_database, caplog)
 	responses = asyncio.run(run())
 	assert [response[1] for response in responses] == ["request-one", "request-two"]
 	logs = [json.loads(record.getMessage()) for record in caplog.records
-			if record.name == "netpulse.device_service"]
+			if record.name == "netpulse.http" and record.levelno == logging.WARNING]
 	assert {(log["device_id"], log["request_id"]) for log in logs} == {
 		(device_id_fingerprint("missing-one"), "request-one"),
 		(device_id_fingerprint("missing-two"), "request-two"),
