@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
 ```
 
-On macOS or Linux, activate the environment with `source .venv/bin/activate` instead. The dependencies include FastAPI 0.121 or newer, SQLAlchemy 2.x, Uvicorn, Pydantic, pytest, and structlog.
+On macOS or Linux, activate the environment with `source .venv/bin/activate` instead. The dependencies include FastAPI 0.121 or newer, SQLAlchemy 2.x, Uvicorn, Pydantic, pytest, httpx (for FastAPI's TestClient), and structlog.
 
 Open [Swagger UI](http://127.0.0.1:8000/docs) to try the endpoints, or view the [OpenAPI document](http://127.0.0.1:8000/openapi.json). `--reload` is intended for development.
 
@@ -81,7 +81,7 @@ From this directory, run:
 python -m pytest -q
 ```
 
-The suite covers API responses, summary and alert rules, repository behavior, persistence across sessions, rollback atomicity, structured logging, and request-ID validation and isolation. SQLite tests use temporary databases rather than the normal `netpulse.db`. The original in-memory service and `asyncio.run` probe tests remain part of the suite.
+The suite covers API responses, summary and alert rules, repository behavior, persistence across sessions, rollback atomicity, structured logging, and request-ID validation and isolation, including TestClient requests. SQLite tests use temporary databases rather than the normal `netpulse.db`. The original in-memory service and `asyncio.run` probe tests remain part of the suite.
 
 ## Submission evidence
 

@@ -1,4 +1,5 @@
 fastapi>=0.121
+httpx
 uvicorn[standard]
 pydantic
 pytest
